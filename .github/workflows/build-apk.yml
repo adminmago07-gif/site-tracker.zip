@@ -1,0 +1,144 @@
+# ============================================================
+# Site Tracker — APK apne aap banana
+# Har commit (main branch) par ye chalta hai aur ~6-8 minute mein APK banata hai.
+# APK kahan milegi:
+#   1) Repo → Releases → sabse upar "Site Tracker APK #N" → SiteTracker.apk   (phone se seedha download)
+#   2) Ya Actions → "Build APK" → run → neeche Artifacts → SiteTracker-apk
+# App ka URL index.html ki APP_URL line se aata hai.
+# ============================================================
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Check APP_URL
+        run: |
+          if grep -q "PASTE_YOUR_DEPLOYMENT_ID_HERE" index.html; then
+            echo "::error::index.html mein APP_URL abhi bhi PASTE_YOUR_DEPLOYMENT_ID_HERE hai. Apps Script ka Web app URL daalein."
+            exit 1
+          fi
+
+      - name: Android project banana (Capacitor)
+        run: |
+          mkdir -p build/www
+          cp index.html manifest.json sw.js icon-192.png icon-512.png build/www/
+          cd build
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          npx cap init "Site Tracker" com.sitetracker.app --web-dir www
+          npx cap add android
+          npx cap sync android
+
+      - name: Camera, GPS, cookies, WhatsApp links
+        run: |
+          cd build/android/app/src/main
+          sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />#' AndroidManifest.xml
+          cat > java/com/sitetracker/app/MainActivity.java <<'JAVA'
+          package com.sitetracker.app;
+
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.os.Message;
+          import android.webkit.CookieManager;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import com.getcapacitor.BridgeActivity;
+          import com.getcapacitor.BridgeWebChromeClient;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  WebView wv = this.bridge.getWebView();
+                  // Google Apps Script iframe ke andar login/session ke liye
+                  CookieManager cm = CookieManager.getInstance();
+                  cm.setAcceptCookie(true);
+                  cm.setAcceptThirdPartyCookies(wv, true);
+                  // WhatsApp share / photo links phone ke apps mein khulein
+                  wv.getSettings().setSupportMultipleWindows(true);
+                  wv.getSettings().setJavaScriptCanOpenWindowsAutomatically(true);
+                  wv.setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
+                      @Override
+                      public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                          WebView tmp = new WebView(view.getContext());
+                          tmp.setWebViewClient(new WebViewClient() {
+                              @Override
+                              public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                                  try {
+                                      startActivity(new Intent(Intent.ACTION_VIEW, req.getUrl()));
+                                  } catch (Exception e) { }
+                                  return true;
+                              }
+                          });
+                          WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                          transport.setWebView(tmp);
+                          resultMsg.sendToTarget();
+                          return true;
+                      }
+                  });
+              }
+          }
+          JAVA
+          sed -i 's/^          //' java/com/sitetracker/app/MainActivity.java
+
+      - name: App icon aur splash
+        run: |
+          command -v convert > /dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick)
+          cd build/android/app/src/main/res
+          rm -rf mipmap-anydpi-v26
+          for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            dir=mipmap-${d%%:*}; px=${d##*:}
+            rm -f $dir/ic_launcher_foreground.png
+            convert ../../../../../www/icon-512.png -resize ${px}x${px} $dir/ic_launcher.png
+            cp $dir/ic_launcher.png $dir/ic_launcher_round.png
+          done
+          for f in drawable*/splash.png; do
+            size=$(identify -format '%wx%h' "$f")
+            convert -size "$size" xc:'#0f172a' ../../../../../www/icon-192.png -gravity center -composite "$f"
+          done
+
+      - name: Fixed signing key (taaki naya APK purane par update ho jaaye)
+        run: |
+          mkdir -p ~/.android
+          echo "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" | base64 -d > ~/.android/debug.keystore
+
+      - name: APK build
+        working-directory: build/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon -q
+          cp app/build/outputs/apk/debug/app-debug.apk $GITHUB_WORKSPACE/SiteTracker.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SiteTracker-apk
+          path: SiteTracker.apk
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: Site Tracker APK #${{ github.run_number }}
+          body: Phone par SiteTracker.apk download karke install karein.
+          files: SiteTracker.apk
+          make_latest: true
