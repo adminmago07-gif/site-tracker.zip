@@ -30,7 +30,13 @@
   ==========================================================
 -->
 <script>
-  var APP_URL = 'https://script.google.com/macros/s/AKfycbz_5pEh2hC-ctDD8DlcuLmGtEkz6G0o0UKBI1wBDCw3Sp8qtLxzPzVJSJPv7dpRq-c_/exec';
+  var APP_URL = 'https://script.google.com/macros/s/AKfycbxl34wQUpUka-jtyZLRQNL5D8HkrvrdagnnqrNloWR2XDrmwHvAVhWYg4yP1CTnYm0n/exec';
+</script>
+<script>
+  // Isse mat chhuiye. APK banate waqt GitHub apne aap yahan aapki repo ka pata bhar deta hai.
+  // APK har baar khulte waqt GitHub wali index.html se naya APP_URL padh leta hai,
+  // isliye URL badalne par sirf GitHub mein index.html badlein, nayi APK nahi chahiye.
+  var CONFIG_URLS = [];
 </script>
 
 <div class="screen" id="splash"><img src="icon-192.png" alt=""><h1>Site Tracker</h1><div class="spin"></div><p>Khul raha hai…</p></div>
@@ -42,6 +48,31 @@
   var splash = document.getElementById('splash');
   var offline = document.getElementById('offline');
   var timer;
+  var VALID = /^https:\/\/script\.google\.com\/[^'"\s]+\/(exec|dev)$/;
+  try { var saved = localStorage.getItem('st_app_url'); if (saved && VALID.test(saved)) APP_URL = saved; } catch (e) {}
+
+  // GitHub se latest APP_URL lao. Badla ho to save karo aur app naye URL se kholo.
+  function checkRemoteUrl() {
+    var list = CONFIG_URLS.filter(function (u) { return u && u.indexOf(location.origin) !== 0; });
+    var tryNext = function (i) {
+      if (i >= list.length || !window.fetch) return;
+      var ctl = window.AbortController ? new AbortController() : null;
+      var to = setTimeout(function () { if (ctl) ctl.abort(); }, 8000);
+      fetch(list[i] + (list[i].indexOf('?') === -1 ? '?' : '&') + 't=' + Date.now(), { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+        .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+        .then(function (html) {
+          clearTimeout(to);
+          var m = /var\s+APP_URL\s*=\s*['"]([^'"]+)['"]/.exec(html);
+          if (!m || !VALID.test(m[1])) return tryNext(i + 1);
+          if (m[1] === APP_URL) return;
+          APP_URL = m[1];
+          try { localStorage.setItem('st_app_url', APP_URL); } catch (e) {}
+          start();
+        })
+        .catch(function () { clearTimeout(to); tryNext(i + 1); });
+    };
+    tryNext(0);
+  }
 
   function start() {
     if (!navigator.onLine) { splash.classList.add('hidden'); offline.classList.remove('hidden'); return; }
@@ -60,6 +91,7 @@
     try { e.source.postMessage({ type: 'st-reload-ack' }, '*'); } catch (err) {}
     setTimeout(function () {
       if (!navigator.onLine) return;
+      checkRemoteUrl();
       splash.classList.remove('hidden');
       frame.src = APP_URL + (APP_URL.indexOf('?') === -1 ? '?' : '&') + 'r=' + Date.now();
       clearTimeout(timer);
@@ -69,6 +101,7 @@
 
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
   start();
+  checkRemoteUrl();
 </script>
 </body>
 </html>
